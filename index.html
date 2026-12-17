@@ -311,7 +311,7 @@
     <!-- MODAL AÑADIR / EDITAR VÍDEO                -->
     <!-- ========================================== -->
     <div id="video-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-stone-900/50 backdrop-blur-xs p-4">
-        <div class="bg-white rounded-2xl shadow-xl border border-stone-200 w-full max-w-lg overflow-hidden animate-modal">
+        <div class="bg-white rounded-2xl shadow-xl border border-stone-200 w-full max-w-lg max-h-[92vh] overflow-y-auto animate-modal">
             <div class="px-6 py-4 border-b border-stone-100 flex items-center justify-between">
                 <h3 id="modal-title" class="text-lg font-bold text-stone-900">Añadir nuevo vídeo</h3>
                 <button onclick="closeVideoModal()" class="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer">
@@ -355,6 +355,27 @@
                     <input id="form-url" type="text" required placeholder="https://www.youtube.com/watch?v=... o youtu.be/..."
                         class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">
                     <p id="form-url-error" class="text-xs text-rose-600 mt-1 hidden">Introduce un enlace de YouTube válido (watch, youtu.be, shorts o embed).</p>
+                    <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <button type="button" id="btn-autofill" onclick="autofillFromYouTube(true)"
+                            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                            </svg>
+                            <span id="btn-autofill-label">Extraer ingredientes del vídeo</span>
+                        </button>
+                        <button type="button" onclick="toggleApiKeyBox()" class="text-xs text-stone-500 hover:text-stone-800 underline underline-offset-2 cursor-pointer">
+                            Clave API de YouTube (opcional)
+                        </button>
+                    </div>
+                    <p id="autofill-status" class="text-xs mt-2 hidden"></p>
+                    <div id="apikey-box" class="hidden mt-2 p-3 rounded-xl bg-stone-50 border border-stone-200 space-y-2">
+                        <p class="text-xs text-stone-500">Con una clave gratuita de YouTube Data API v3 la extracción es mucho más fiable. Se guarda solo en este navegador.</p>
+                        <div class="flex gap-2">
+                            <input id="form-apikey" type="password" autocomplete="off" placeholder="AIza..."
+                                class="flex-1 min-w-0 px-3 py-2 rounded-lg border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">
+                            <button type="button" onclick="saveApiKey()" class="px-3 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold cursor-pointer">Guardar</button>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- Ingredientes -->
@@ -883,6 +904,11 @@
             const urlErr = document.getElementById('form-url-error');
 
             urlErr.classList.add('hidden');
+            autofillToken++;
+            setAutofillStatus('');
+            document.getElementById('apikey-box').classList.add('hidden');
+            document.getElementById('btn-autofill').disabled = false;
+            document.getElementById('btn-autofill-label').textContent = 'Extraer ingredientes del vídeo';
 
             if (videoId) {
                 const vid = getVideoById(videoId);
@@ -1013,6 +1039,239 @@
         document.getElementById('confirm-action-btn').addEventListener('click', () => {
             if (typeof confirmCallback === 'function') confirmCallback();
             closeConfirmModal();
+        });
+
+        // ==========================================
+        // 6b. EXTRACCIÓN AUTOMÁTICA DE INGREDIENTES
+        // ==========================================
+        const API_KEY_STORAGE = 'menutube_yt_api_key';
+        let autofillToken = 0;
+        let autofillTimer = null;
+
+        // Unidades y cantidades que se quitan del principio de cada línea
+        const QTY_RE = new RegExp(
+            '^(?:' +
+                '\\d+(?:[.,/]\\d+)?(?:\\s*(?:-|–|a)\\s*\\d+(?:[.,/]\\d+)?)?(?:\\s*y\\s*(?:medio|media|1/2))?' +
+                '|[¼½¾⅓⅔]|un|una|unos|unas|medio|media|medias|medios' +
+            ')\\s*' +
+            '(?:(?:kg|kilos?|gr?|gramos?|mg|ml|cl|dl|l|litros?|cucharad(?:a|as|ita|itas)|cucharones?|cdas?|cdtas?|tazas?|vasos?|' +
+            'pizcas?|dientes?|ramas?|ramitas?|hojas?|lonchas?|rebanadas?|puñados?|latas?|botes?|paquetes?|sobres?|tarros?|' +
+            'chorr(?:o|ito)s?|trozos?|manojos?|rodajas?|tiras?|bolsas?|briks?|piezas?|poco|pocos|cucharaditas?)\\b\\.?)?' +
+            '\\s*(?:de|del)?\\s+', 'i'
+        );
+        const STOP_HEADER_RE = /^[\s\W_]*(elaboraci[oó]n|preparaci[oó]n|pasos?|procedimiento|instrucciones|m[eé]todo|receta|modo de|c[oó]mo (se )?hace|directions|instructions|method|steps|utensilios|material|notas?|tiempo|raciones|suscr[ií]b|s[ií]gueme|sígueme|redes|contacto|m[uú]sica|enlaces|links?|follow|cap[ií]tulos?|chapters?)\b/i;
+        const ING_HEADER_RE = /^[\s\W_]*ingredient[eo]?s?\b(.*)$/i;
+        const NOISE_RE = /^(?:al gusto|a gusto|opcional|q\.?s\.?|c\/n|c\.s\.)$/i;
+
+        function cleanIngredient(raw) {
+            let s = String(raw)
+                .replace(/https?:\/\/\S+/g, '')
+                .replace(/^[\s\-–—•·▪▫●○◦*✔✓✅☑️➡️→>+#🔸🔹🥕🧂]+/u, '')   // viñetas
+                .replace(/^\d+\s*[).]\s+(?=\D)/, '')                       // "1) " o "1. "
+                .replace(/\([^)]*\)/g, ' ')                                // paréntesis
+                .replace(/\s+/g, ' ')
+                .trim();
+            // Quitar cantidades (hasta 2 veces: "1 lata de 200 g de atún")
+            for (let i = 0; i < 2; i++) {
+                const next = s.replace(QTY_RE, '');
+                if (next === s || !next) break;
+                s = next;
+            }
+            s = s
+                .replace(/\b(?:al gusto|a gusto|opcional|para (?:freír|freir|decorar|servir|acompañar|untar|espolvorear))\b.*$/i, '')
+                .replace(/^(?:un poco de|unas? gotas? de|un chorrito de|una pizca de)\s+/i, '')
+                .replace(/[:;,.\-–—\s]+$/g, '')
+                .replace(/^[:;,.\-–—\s]+/g, '')
+                .trim();
+            if (!s || s.length < 2 || s.length > 60 || NOISE_RE.test(s)) return '';
+            if (/^\d+$/.test(s)) return '';
+            return s.charAt(0).toUpperCase() + s.slice(1);
+        }
+
+        function parseIngredientsFromText(text) {
+            if (!text) return [];
+            const lines = String(text).replace(/\r/g, '').split('\n');
+            const found = [];
+            let inSection = false;
+            let blankRun = 0;
+
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i].trim();
+
+                if (!inSection) {
+                    const m = line.match(ING_HEADER_RE);
+                    // La cabecera debe ser corta: "Ingredientes:", "INGREDIENTES (4 pers.)"…
+                    if (m && line.length < 80) {
+                        inSection = true;
+                        blankRun = 0;
+                        // Ingredientes en la misma línea: "Ingredientes: huevos, harina, sal"
+                        const colon = m[1].indexOf(':');
+                        const rest = colon >= 0 ? m[1].slice(colon + 1).trim() : '';
+                        if (rest) {
+                            rest.split(/[,;]+/).forEach(p => { const c = cleanIngredient(p); if (c) found.push(c); });
+                        }
+                    }
+                    continue;
+                }
+
+                if (!line) {
+                    blankRun++;
+                    if (blankRun >= 2 && found.length > 0) break;
+                    continue;
+                }
+                if (STOP_HEADER_RE.test(line) && !ING_HEADER_RE.test(line)) { if (found.length) break; else continue; }
+                if (/^\d{1,2}:\d{2}/.test(line)) break;                    // marcas de tiempo
+                if (/https?:\/\//.test(line) && found.length > 0) break;
+                if (/^[^:]{1,40}:\s*$/.test(line)) { blankRun = 0; continue; } // subcabecera "Para la masa:"
+                if (line.length > 90) { if (found.length) break; else continue; }   // frase, no ingrediente
+                blankRun = 0;
+
+                // Si la línea trae varios ingredientes separados por comas
+                const parts = line.split(',').length >= 3 && !/\d/.test(line.slice(0, 3)) ? line.split(/[,;]+/) : [line];
+                parts.forEach(p => { const c = cleanIngredient(p); if (c) found.push(c); });
+            }
+
+            const seen = new Set();
+            return found.filter(n => { const k = n.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 40);
+        }
+
+        async function fetchWithTimeout(url, ms = 9000) {
+            const ctrl = new AbortController();
+            const t = setTimeout(() => ctrl.abort(), ms);
+            try { return await fetch(url, { signal: ctrl.signal }); }
+            finally { clearTimeout(t); }
+        }
+
+        function getApiKey() {
+            try { return localStorage.getItem(API_KEY_STORAGE) || ''; } catch (e) { return ''; }
+        }
+
+        function toggleApiKeyBox() {
+            const box = document.getElementById('apikey-box');
+            box.classList.toggle('hidden');
+            document.getElementById('form-apikey').value = getApiKey();
+        }
+
+        function saveApiKey() {
+            const val = document.getElementById('form-apikey').value.trim();
+            try {
+                if (val) localStorage.setItem(API_KEY_STORAGE, val); else localStorage.removeItem(API_KEY_STORAGE);
+            } catch (e) {}
+            document.getElementById('apikey-box').classList.add('hidden');
+            showToast(val ? 'Clave API guardada' : 'Clave API eliminada');
+        }
+
+        // Título (sin clave, vía oEmbed)
+        async function fetchYouTubeTitle(id) {
+            const target = encodeURIComponent(`https://www.youtube.com/watch?v=${id}`);
+            for (const url of [
+                `https://www.youtube.com/oembed?url=${target}&format=json`,
+                `https://noembed.com/embed?url=${target}`
+            ]) {
+                try {
+                    const r = await fetchWithTimeout(url, 6000);
+                    if (r.ok) { const j = await r.json(); if (j && j.title) return j.title; }
+                } catch (e) { /* siguiente */ }
+            }
+            return '';
+        }
+
+        // Descripción: 1) YouTube Data API si hay clave, 2) lectura de la página vía proxy CORS
+        async function fetchYouTubeDescription(id) {
+            const key = getApiKey();
+            if (key) {
+                try {
+                    const r = await fetchWithTimeout(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${id}&key=${encodeURIComponent(key)}`);
+                    const j = await r.json();
+                    if (j && j.items && j.items[0]) {
+                        const sn = j.items[0].snippet;
+                        return { title: sn.title || '', description: sn.description || '', via: 'api' };
+                    }
+                    if (j && j.error) throw new Error(j.error.message || 'Error de la API');
+                } catch (e) { /* cae al método sin clave */ }
+            }
+            const page = encodeURIComponent(`https://www.youtube.com/watch?v=${id}&hl=es&bpctr=9999999999&has_verified=1`);
+            for (const proxy of [
+                `https://api.allorigins.win/raw?url=${page}`,
+                `https://corsproxy.io/?url=${page}`
+            ]) {
+                try {
+                    const r = await fetchWithTimeout(proxy, 10000);
+                    if (!r.ok) continue;
+                    const html = await r.text();
+                    const m = html.match(/"shortDescription":"((?:[^"\\]|\\.)*)"/);
+                    if (m) {
+                        const description = JSON.parse(`"${m[1]}"`);
+                        const t = html.match(/<meta name="title" content="([^"]*)"/);
+                        return { title: t ? t[1] : '', description, via: 'page' };
+                    }
+                } catch (e) { /* siguiente proxy */ }
+            }
+            return null;
+        }
+
+        function setAutofillStatus(msg, type = 'info') {
+            const el = document.getElementById('autofill-status');
+            if (!msg) { el.classList.add('hidden'); return; }
+            el.textContent = msg;
+            el.className = 'text-xs mt-2 ' + (type === 'error' ? 'text-rose-600' : type === 'ok' ? 'text-emerald-700' : 'text-stone-500');
+        }
+
+        async function autofillFromYouTube(manual = false) {
+            const urlInput = document.getElementById('form-url');
+            const nameInput = document.getElementById('form-title');
+            const ingInput = document.getElementById('form-ingredients');
+            const btn = document.getElementById('btn-autofill');
+            const label = document.getElementById('btn-autofill-label');
+
+            const id = extractYouTubeId(urlInput.value);
+            if (!id) {
+                if (manual) {
+                    document.getElementById('form-url-error').classList.remove('hidden');
+                    setAutofillStatus('Pega primero un enlace de YouTube válido.', 'error');
+                }
+                return;
+            }
+            document.getElementById('form-url-error').classList.add('hidden');
+
+            const token = ++autofillToken;
+            btn.disabled = true;
+            label.textContent = 'Leyendo vídeo…';
+            setAutofillStatus('Buscando la lista de ingredientes en la descripción del vídeo…');
+
+            const [titleFromOembed, meta] = await Promise.all([fetchYouTubeTitle(id), fetchYouTubeDescription(id)]);
+            if (token !== autofillToken) return; // llegó una petición más reciente
+
+            btn.disabled = false;
+            label.textContent = 'Extraer ingredientes del vídeo';
+
+            const title = (meta && meta.title) || titleFromOembed;
+            if (title && !nameInput.value.trim()) nameInput.value = title;
+
+            if (!meta) {
+                setAutofillStatus('No pude leer la descripción del vídeo. Prueba a añadir una clave API (gratuita) o escribe los ingredientes a mano.', 'error');
+                return;
+            }
+
+            const ingredients = parseIngredientsFromText(meta.description);
+            if (ingredients.length === 0) {
+                setAutofillStatus('El autor no incluyó una lista de ingredientes en la descripción. Escríbelos a mano.', 'error');
+                return;
+            }
+
+            ingInput.value = ingredients.join(', ');
+            setAutofillStatus(`${ingredients.length} ingredientes extraídos. Revísalos y edítalos si hace falta.`, 'ok');
+        }
+
+        // Extracción automática al pegar un enlace (solo si aún no hay ingredientes)
+        document.getElementById('form-url').addEventListener('input', () => {
+            clearTimeout(autofillTimer);
+            autofillTimer = setTimeout(() => {
+                const ing = document.getElementById('form-ingredients');
+                if (!ing.value.trim() && extractYouTubeId(document.getElementById('form-url').value)) {
+                    autofillFromYouTube(false);
+                }
+            }, 600);
         });
 
         // ==========================================
