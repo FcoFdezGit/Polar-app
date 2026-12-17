@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mi Ruta - Prototipo de prueba</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    html, body, #map { height: 100%; width: 100%; }
+
+    .panel {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(92%, 440px);
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 16px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+      z-index: 1000;
+    }
+
+    .status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      font-size: 14px;
+      color: #1f2937;
+    }
+
+    .status-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #dc2626;
+    }
+
+    .dot.active { background: #16a34a; }
+
+    .buttons {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    button {
+      border: none;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-primary { background: #16a34a; color: #fff; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .btn-sim { background: #2563eb; color: #fff; }
+    .btn-secondary { background: #f3f4f6; color: #1f2937; }
+
+    .msg {
+      margin-top: 10px;
+      font-size: 12px;
+      color: #6b7280;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="panel">
+    <div class="status">
+      <div class="status-left">
+        <span id="dot" class="dot"></span>
+        <span id="statusText">En pausa</span>
+      </div>
+      <span id="stats">0 pts · 0.00 km</span>
+    </div>
+
+    <div class="buttons">
+      <button id="gpsBtn" class="btn-primary">Grabar GPS</button>
+      <button id="simBtn" class="btn-sim">Simular ruta</button>
+      <button id="centerBtn" class="btn-secondary">Centrar mapa</button>
+      <button id="clearBtn" class="btn-secondary">Limpiar</button>
+    </div>
+
+    <div id="msg" class="msg">
+      Filtro activo: guarda un punto cada 25 m de desplazamiento.
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const STORAGE_KEY = 'mi_ruta_web_v1';
+    const MIN_DISTANCE_METERS = 25;
+
+    let points = loadPoints();
+    let watchId = null;
+    let simTimer = null;
+    let simHeading = Math.random() * Math.PI * 2;
+
+    const map = L.map('map').setView([41.3851, 2.1734], 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    const polyline = L.polyline([], { color: '#2563eb', weight: 4 }).addTo(map);
+    let startMarker = null;
+    let endMarker = null;
+
+    const dotEl = document.getElementById('dot');
+    const statusTextEl = document.getElementById('statusText');
+    const statsEl = document.getElementById('stats');
+    const msgEl = document.getElementById('msg');
+    const gpsBtn = document.getElementById('gpsBtn');
+    const simBtn = document.getElementById('simBtn');
+
+    function loadPoints() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function savePoints() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(points));
+    }
+
+    function distanceMeters(a, b) {
+      const R = 6371000;
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const dLat = toRad(b.lat - a.lat);
+      const dLng = toRad(b.lng - a.lng);
+      const sLat = Math.sin(dLat / 2);
+      const sLng = Math.sin(dLng / 2);
+      const h = sLat * sLat + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sLng * sLng;
+      return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+    }
+
+    function totalDistanceKm() {
+      let total = 0;
+      for (let i = 1; i < points.length; i++) {
+        total += distanceMeters(points[i - 1], points[i]);
+      }
+      return total / 1000;
+    }
+
+    function render() {
+      const latLngs = points.map((p) => [p.lat, p.lng]);
+      polyline.setLatLngs(latLngs);
+
+      if (startMarker) { map.removeLayer(startMarker); startMarker = null; }
+      if (endMarker) { map.removeLayer(endMarker); endMarker = null; }
+
+      if (points.length > 0) {
+        const first = points[0];
+        startMarker = L.circleMarker([first.lat, first.lng], {
+          radius: 7, color: '#15803d', fillColor: '#22c55e', fillOpacity: 1
+        }).bindPopup('Inicio').addTo(map);
+      }
+
+      if (points.length > 1) {
+        const last = points[points.length - 1];
+        endMarker = L.circleMarker([last.lat, last.lng], {
+          radius: 7, color: '#1d4ed8', fillColor: '#3b82f6', fillOpacity: 1
+        }).bindPopup('Último punto').addTo(map);
+      }
+
+      statsEl.textContent = `${points.length} pts · ${totalDistanceKm().toFixed(2)} km`;
+    }
+
+    function addPoint(lat, lng, force = false) {
+      const next = { lat, lng, timestamp: Date.now() };
+      const last = points[points.length - 1];
+
+      if (!force && last && distanceMeters(last, next) < MIN_DISTANCE_METERS) {
+        return false;
+      }
+
+      points.push(next);
+      savePoints();
+      render();
+
+      if (points.length === 1) {
+        map.setView([lat, lng], 15);
+      }
+      return true;
+    }
+
+    function updateStatusUI() {
+      const active = watchId !== null || simTimer !== null;
+      dotEl.classList.toggle('active', active);
+
+      if (watchId !== null) {
+        statusTextEl.textContent = 'Grabando GPS';
+      } else if (simTimer !== null) {
+        statusTextEl.textContent = 'Simulando recorrido';
+      } else {
+        statusTextEl.textContent = 'En pausa';
+      }
+
+      gpsBtn.textContent = watchId !== null ? 'Pausar GPS' : 'Grabar GPS';
+      gpsBtn.className = watchId !== null ? 'btn-danger' : 'btn-primary';
+      simBtn.textContent = simTimer !== null ? 'Detener sim.' : 'Simular ruta';
+    }
+
+    function stopSimulation() {
+      if (simTimer !== null) {
+        clearInterval(simTimer);
+        simTimer = null;
+      }
+    }
+
+    function stopGps() {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+    }
+
+    gpsBtn.addEventListener('click', () => {
+      if (watchId !== null) {
+        stopGps();
+        msgEl.textContent = 'Grabación GPS pausada.';
+        updateStatusUI();
+        return;
+      }
+
+      if (!('geolocation' in navigator)) {
+        msgEl.textContent = 'Este navegador no soporta geolocalización.';
+        return;
+      }
+
+      stopSimulation();
+      msgEl.textContent = 'Solicitando señal GPS...';
+
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const added = addPoint(pos.coords.latitude, pos.coords.longitude);
+          msgEl.textContent = added
+            ? `Punto guardado (precisión ~${Math.round(pos.coords.accuracy)} m).`
+            : `GPS activo (esperando superar ${MIN_DISTANCE_METERS} m).`;
+        },
+        (err) => {
+          msgEl.textContent = `Error GPS: ${err.message}. Prueba desde HTTPS/localhost o usa "Simular ruta".`;
+          stopGps();
+          updateStatusUI();
+        },
+        { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+      );
+
+      updateStatusUI();
+    });
+
+    simBtn.addEventListener('click', () => {
+      if (simTimer !== null) {
+        stopSimulation();
+        msgEl.textContent = 'Simulación detenida.';
+        updateStatusUI();
+        return;
+      }
+
+      stopGps();
+      if (points.length === 0) {
+        const center = map.getCenter();
+        addPoint(center.lat, center.lng, true);
+      }
+
+      msgEl.textContent = 'Generando puntos simulados cada segundo...';
+      simTimer = setInterval(() => {
+        const last = points[points.length - 1];
+        simHeading += (Math.random() - 0.5) * 0.7;
+        const step = 0.0018;
+        const nextLat = last.lat + Math.cos(simHeading) * step;
+        const nextLng = last.lng + Math.sin(simHeading) * step;
+        addPoint(nextLat, nextLng, true);
+        map.panTo([nextLat, nextLng]);
+      }, 1000);
+
+      updateStatusUI();
+    });
+
+    document.getElementById('centerBtn').addEventListener('click', () => {
+      if (points.length > 1) {
+        map.fitBounds(polyline.getBounds(), { padding: [40, 40] });
+      } else if (points.length === 1) {
+        map.setView([points[0].lat, points[0].lng], 15);
+      }
+    });
+
+    document.getElementById('clearBtn').addEventListener('click', () => {
+      if (!confirm('¿Borrar todos los puntos guardados?')) return;
+      points = [];
+      localStorage.removeItem(STORAGE_KEY);
+      render();
+      msgEl.textContent = 'Recorrido borrado.';
+    });
+
+    render();
+    if (points.length > 1) {
+      map.fitBounds(polyline.getBounds(), { padding: [40, 40] });
+    }
+  </script>
+</body>
+</html>
