@@ -380,7 +380,13 @@
 
                 <!-- Ingredientes -->
                 <div>
-                    <label for="form-ingredients" class="block text-xs font-bold uppercase tracking-wider text-stone-500 mb-1.5">Ingredientes (separados por comas o líneas)</label>
+                    <div class="flex items-center justify-between gap-2 mb-1.5">
+                        <label for="form-ingredients" class="block text-xs font-bold uppercase tracking-wider text-stone-500">Ingredientes (separados por comas o líneas)</label>
+                        <button type="button" onclick="extractFromPastedText()" title="Si pegas la descripción completa del vídeo aquí, extrae solo los ingredientes"
+                            class="text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 hover:underline cursor-pointer shrink-0">
+                            Limpiar texto pegado
+                        </button>
+                    </div>
                     <textarea id="form-ingredients" rows="4" required placeholder="Pechuga de pollo, Arroz basmati, Leche de coco, Curry en polvo, Cebolla, Ajo"
                         class="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"></textarea>
                 </div>
@@ -1048,6 +1054,21 @@
         let autofillToken = 0;
         let autofillTimer = null;
 
+        // Instancias públicas CORS-friendly (Invidious y Piped) para leer descripción sin clave API
+        const INVIDIOUS_INSTANCES = [
+            'https://inv.nadeko.net',
+            'https://yewtu.be',
+            'https://invidious.nerdvpn.de',
+            'https://iv.datura.network',
+            'https://invidious.privacyredirect.com'
+        ];
+        const PIPED_INSTANCES = [
+            'https://pipedapi.kavin.rocks',
+            'https://pipedapi.adminforge.de',
+            'https://api.piped.private.coffee',
+            'https://pipedapi.r4fo.com'
+        ];
+
         // Unidades y cantidades que se quitan del principio de cada línea
         const QTY_RE = new RegExp(
             '^(?:' +
@@ -1056,19 +1077,32 @@
             ')\\s*' +
             '(?:(?:kg|kilos?|gr?|gramos?|mg|ml|cl|dl|l|litros?|cucharad(?:a|as|ita|itas)|cucharones?|cdas?|cdtas?|tazas?|vasos?|' +
             'pizcas?|dientes?|ramas?|ramitas?|hojas?|lonchas?|rebanadas?|puñados?|latas?|botes?|paquetes?|sobres?|tarros?|' +
-            'chorr(?:o|ito)s?|trozos?|manojos?|rodajas?|tiras?|bolsas?|briks?|piezas?|poco|pocos|cucharaditas?)\\b\\.?)?' +
-            '\\s*(?:de|del)?\\s+', 'i'
+            'chorr(?:o|ito)s?|trozos?|manojos?|rodajas?|tiras?|bolsas?|briks?|piezas?|poco|pocos|cucharaditas?|' +
+            'oz|lb|lbs|cups?|tbsp|tsp|cloves?|slices?|cans?|pinch(?:es)?)\\b\\.?)?' +
+            '\\s*(?:de|del|of)?\\s+', 'i'
         );
-        const STOP_HEADER_RE = /^[\s\W_]*(elaboraci[oó]n|preparaci[oó]n|pasos?|procedimiento|instrucciones|m[eé]todo|receta|modo de|c[oó]mo (se )?hace|directions|instructions|method|steps|utensilios|material|notas?|tiempo|raciones|suscr[ií]b|s[ií]gueme|sígueme|redes|contacto|m[uú]sica|enlaces|links?|follow|cap[ií]tulos?|chapters?)\b/i;
-        const ING_HEADER_RE = /^[\s\W_]*ingredient[eo]?s?\b(.*)$/i;
-        const NOISE_RE = /^(?:al gusto|a gusto|opcional|q\.?s\.?|c\/n|c\.s\.)$/i;
+        const LINE_QTY_HINT_RE = /^(?:[\-–—•·▪▫●○◦*✔✓✅☑️➡️→>+#🔸🔹🥕🧂]\s*)?(?:\d+(?:[.,/]\d+)?|[¼½¾⅓⅔]|un|una|unos|unas|medio|media)\s*(?:kg|kilos?|gr?|gramos?|mg|ml|cl|dl|l|litros?|cucharad(?:a|as|ita|itas)|cdas?|cdtas?|tazas?|vasos?|pizcas?|dientes?|ramas?|hojas?|lonchas?|rebanadas?|puñados?|latas?|botes?|paquetes?|sobres?|tarros?|chorr(?:o|ito)s?|trozos?|manojos?|rodajas?|piezas?|oz|lb|cups?|tbsp|tsp|\b)/i;
+        const STOP_HEADER_RE = /^[\s\W_]*(elaboraci[oó]n|preparaci[oó]n|pasos?|procedimiento|instrucciones|m[eé]todo|modo de|c[oó]mo (se )?hace|directions|instructions|method|steps|utensilios|material|notas?|tiempo|raciones|suscr[ií]b|s[ií]gueme|sígueme|redes|contacto|m[uú]sica|enlaces|links?|follow|cap[ií]tulos?|chapters?|mis libros|tienda)\b/i;
+        const ING_HEADER_RE = /^[\s\W_]*(?:ingredient[eo]?s?|necesitamos|qu[eé] necesitas|lista de (?:la compra|ingredientes)|para (?:esta|la) receta)\b(.*)$/i;
+        const NOISE_RE = /^(?:al gusto|a gusto|opcional|q\.?s\.?|c\/n|c\.s\.|ver m[aá]s|m[aá]s recetas)$/i;
+
+        function htmlToPlainText(str) {
+            if (!str) return '';
+            const withNewlines = String(str)
+                .replace(/<br\s*\/?>/gi, '\n')
+                .replace(/<\/(?:p|div|li|h[1-6])>/gi, '\n')
+                .replace(/<[^>]+>/g, '');
+            const textarea = document.createElement('textarea');
+            textarea.innerHTML = withNewlines;
+            return textarea.value;
+        }
 
         function cleanIngredient(raw) {
             let s = String(raw)
                 .replace(/https?:\/\/\S+/g, '')
-                .replace(/^[\s\-–—•·▪▫●○◦*✔✓✅☑️➡️→>+#🔸🔹🥕🧂]+/u, '')   // viñetas
-                .replace(/^\d+\s*[).]\s+(?=\D)/, '')                       // "1) " o "1. "
-                .replace(/\([^)]*\)/g, ' ')                                // paréntesis
+                .replace(/^[\s\-–—•·▪▫●○◦*✔✓✅☑️➡️→>+#🔸🔹🥕🧂🍅🧅🧄🥬🍗🐟🥩🧀🥚🍋🌶️🫑🥔🥦🍄🌿🫒]+/u, '')
+                .replace(/^\d+\s*[).]\s+(?=\D)/, '')
+                .replace(/\([^)]*\)/g, ' ')
                 .replace(/\s+/g, ' ')
                 .trim();
             // Quitar cantidades (hasta 2 veces: "1 lata de 200 g de atún")
@@ -1088,23 +1122,33 @@
             return s.charAt(0).toUpperCase() + s.slice(1);
         }
 
+        function dedupeIngredients(list) {
+            const seen = new Set();
+            return list.filter(n => {
+                const k = n.toLowerCase();
+                if (seen.has(k)) return false;
+                seen.add(k);
+                return true;
+            }).slice(0, 40);
+        }
+
         function parseIngredientsFromText(text) {
             if (!text) return [];
-            const lines = String(text).replace(/\r/g, '').split('\n');
+            const plain = htmlToPlainText(text);
+            const lines = plain.replace(/\r/g, '').split('\n');
             const found = [];
             let inSection = false;
             let blankRun = 0;
 
+            // Pasada 1: buscar sección explícita ("Ingredientes:", "Necesitamos:", etc.)
             for (let i = 0; i < lines.length; i++) {
                 const line = lines[i].trim();
 
                 if (!inSection) {
                     const m = line.match(ING_HEADER_RE);
-                    // La cabecera debe ser corta: "Ingredientes:", "INGREDIENTES (4 pers.)"…
-                    if (m && line.length < 80) {
+                    if (m && line.length < 85) {
                         inSection = true;
                         blankRun = 0;
-                        // Ingredientes en la misma línea: "Ingredientes: huevos, harina, sal"
                         const colon = m[1].indexOf(':');
                         const rest = colon >= 0 ? m[1].slice(colon + 1).trim() : '';
                         if (rest) {
@@ -1120,22 +1164,56 @@
                     continue;
                 }
                 if (STOP_HEADER_RE.test(line) && !ING_HEADER_RE.test(line)) { if (found.length) break; else continue; }
-                if (/^\d{1,2}:\d{2}/.test(line)) break;                    // marcas de tiempo
+                if (/^\d{1,2}:\d{2}/.test(line)) break;
                 if (/https?:\/\//.test(line) && found.length > 0) break;
-                if (/^[^:]{1,40}:\s*$/.test(line)) { blankRun = 0; continue; } // subcabecera "Para la masa:"
-                if (line.length > 90) { if (found.length) break; else continue; }   // frase, no ingrediente
+                if (/^[^:]{1,40}:\s*$/.test(line)) { blankRun = 0; continue; }
+                if (line.length > 95) { if (found.length) break; else continue; }
                 blankRun = 0;
 
-                // Si la línea trae varios ingredientes separados por comas
                 const parts = line.split(',').length >= 3 && !/\d/.test(line.slice(0, 3)) ? line.split(/[,;]+/) : [line];
                 parts.forEach(p => { const c = cleanIngredient(p); if (c) found.push(c); });
             }
 
-            const seen = new Set();
-            return found.filter(n => { const k = n.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 40);
+            if (found.length > 0) return dedupeIngredients(found);
+
+            // Pasada 2 (respaldo): vídeos sin cabecera "Ingredientes", detectando líneas con cantidades
+            const fallback = [];
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i].trim();
+                if (!line) continue;
+                if (STOP_HEADER_RE.test(line)) { if (fallback.length >= 2) break; else continue; }
+                if (/^\d{1,2}:\d{2}/.test(line) || /https?:\/\//.test(line) || line.length > 85) continue;
+                if (LINE_QTY_HINT_RE.test(line)) {
+                    const c = cleanIngredient(line);
+                    if (c) fallback.push(c);
+                }
+            }
+            return fallback.length >= 2 ? dedupeIngredients(fallback) : [];
         }
 
-        async function fetchWithTimeout(url, ms = 9000) {
+        function extractFromPastedText() {
+            const ingInput = document.getElementById('form-ingredients');
+            const raw = ingInput.value.trim();
+            if (!raw) {
+                setAutofillStatus('Pega primero la descripción del vídeo en el cuadro de ingredientes.', 'error');
+                return;
+            }
+            let extracted = parseIngredientsFromText(raw);
+            if (extracted.length === 0) {
+                // Si el usuario pegó directamente líneas de ingredientes sin cabecera ni cantidades
+                extracted = dedupeIngredients(
+                    raw.split(/[\n,]+/).map(cleanIngredient).filter(Boolean)
+                );
+            }
+            if (extracted.length === 0) {
+                setAutofillStatus('No se detectaron ingredientes en el texto pegado.', 'error');
+                return;
+            }
+            ingInput.value = extracted.join(', ');
+            setAutofillStatus(`${extracted.length} ingredientes limpiados del texto pegado.`, 'ok');
+        }
+
+        async function fetchWithTimeout(url, ms = 8000) {
             const ctrl = new AbortController();
             const t = setTimeout(() => ctrl.abort(), ms);
             try { return await fetch(url, { signal: ctrl.signal }); }
@@ -1159,6 +1237,9 @@
             } catch (e) {}
             document.getElementById('apikey-box').classList.add('hidden');
             showToast(val ? 'Clave API guardada' : 'Clave API eliminada');
+            if (val && extractYouTubeId(document.getElementById('form-url').value)) {
+                autofillFromYouTube(true);
+            }
         }
 
         // Título (sin clave, vía oEmbed)
@@ -1176,38 +1257,73 @@
             return '';
         }
 
-        // Descripción: 1) YouTube Data API si hay clave, 2) lectura de la página vía proxy CORS
+        // Consulta en paralelo a instancias públicas de Invidious y Piped (devuelven JSON + CORS sin clave)
+        async function fetchViaPublicApis(id) {
+            const requests = [
+                ...INVIDIOUS_INSTANCES.map(async (base) => {
+                    const r = await fetchWithTimeout(`${base}/api/v1/videos/${id}?fields=title,description`, 7000);
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    const j = await r.json();
+                    if (!j || typeof j.description !== 'string') throw new Error('Sin descripción');
+                    return { title: j.title || '', description: j.description, via: 'invidious' };
+                }),
+                ...PIPED_INSTANCES.map(async (base) => {
+                    const r = await fetchWithTimeout(`${base}/streams/${id}`, 7000);
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    const j = await r.json();
+                    if (!j || typeof j.description !== 'string') throw new Error('Sin descripción');
+                    return { title: j.title || '', description: htmlToPlainText(j.description), via: 'piped' };
+                })
+            ];
+            try {
+                return await Promise.any(requests);
+            } catch (e) {
+                return null;
+            }
+        }
+
+        // Descripción: 1) YouTube Data API si hay clave, 2) Invidious/Piped en paralelo, 3) proxies CORS
         async function fetchYouTubeDescription(id) {
+            let apiError = '';
             const key = getApiKey();
             if (key) {
                 try {
-                    const r = await fetchWithTimeout(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${id}&key=${encodeURIComponent(key)}`);
+                    const r = await fetchWithTimeout(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${id}&key=${encodeURIComponent(key)}`, 8000);
                     const j = await r.json();
                     if (j && j.items && j.items[0]) {
                         const sn = j.items[0].snippet;
                         return { title: sn.title || '', description: sn.description || '', via: 'api' };
                     }
-                    if (j && j.error) throw new Error(j.error.message || 'Error de la API');
-                } catch (e) { /* cae al método sin clave */ }
+                    if (j && j.error) apiError = j.error.message || 'Clave API no válida';
+                } catch (e) {
+                    apiError = 'No se pudo conectar con YouTube Data API';
+                }
             }
+
+            // Nivel 2: APIs públicas sin clave (evitan el muro de cookies de YouTube en Europa)
+            const publicMeta = await fetchViaPublicApis(id);
+            if (publicMeta) return publicMeta;
+
+            // Nivel 3: Proxies CORS de respaldo
             const page = encodeURIComponent(`https://www.youtube.com/watch?v=${id}&hl=es&bpctr=9999999999&has_verified=1`);
             for (const proxy of [
+                `https://api.codetabs.com/v1/proxy?quest=${page}`,
                 `https://api.allorigins.win/raw?url=${page}`,
                 `https://corsproxy.io/?url=${page}`
             ]) {
                 try {
-                    const r = await fetchWithTimeout(proxy, 10000);
+                    const r = await fetchWithTimeout(proxy, 9000);
                     if (!r.ok) continue;
                     const html = await r.text();
                     const m = html.match(/"shortDescription":"((?:[^"\\]|\\.)*)"/);
                     if (m) {
                         const description = JSON.parse(`"${m[1]}"`);
                         const t = html.match(/<meta name="title" content="([^"]*)"/);
-                        return { title: t ? t[1] : '', description, via: 'page' };
+                        return { title: t ? htmlToPlainText(t[1]) : '', description, via: 'page' };
                     }
                 } catch (e) { /* siguiente proxy */ }
             }
-            return null;
+            return apiError ? { error: apiError } : null;
         }
 
         function setAutofillStatus(msg, type = 'info') {
@@ -1240,7 +1356,7 @@
             setAutofillStatus('Buscando la lista de ingredientes en la descripción del vídeo…');
 
             const [titleFromOembed, meta] = await Promise.all([fetchYouTubeTitle(id), fetchYouTubeDescription(id)]);
-            if (token !== autofillToken) return; // llegó una petición más reciente
+            if (token !== autofillToken) return;
 
             btn.disabled = false;
             label.textContent = 'Extraer ingredientes del vídeo';
@@ -1248,19 +1364,20 @@
             const title = (meta && meta.title) || titleFromOembed;
             if (title && !nameInput.value.trim()) nameInput.value = title;
 
-            if (!meta) {
-                setAutofillStatus('No pude leer la descripción del vídeo. Prueba a añadir una clave API (gratuita) o escribe los ingredientes a mano.', 'error');
+            if (!meta || meta.error) {
+                const extra = meta && meta.error ? ` (${meta.error})` : '';
+                setAutofillStatus(`No pude leer la descripción automáticamente${extra}. Añade una clave API gratuita o pega la descripción abajo y pulsa "Limpiar texto pegado".`, 'error');
                 return;
             }
 
             const ingredients = parseIngredientsFromText(meta.description);
             if (ingredients.length === 0) {
-                setAutofillStatus('El autor no incluyó una lista de ingredientes en la descripción. Escríbelos a mano.', 'error');
+                setAutofillStatus('El vídeo se leyó, pero no contiene una lista de ingredientes reconocible en la descripción. Escríbelos a mano.', 'error');
                 return;
             }
 
             ingInput.value = ingredients.join(', ');
-            setAutofillStatus(`${ingredients.length} ingredientes extraídos. Revísalos y edítalos si hace falta.`, 'ok');
+            setAutofillStatus(`${ingredients.length} ingredientes extraídos automáticamente. Revísalos si hace falta.`, 'ok');
         }
 
         // Extracción automática al pegar un enlace (solo si aún no hay ingredientes)
